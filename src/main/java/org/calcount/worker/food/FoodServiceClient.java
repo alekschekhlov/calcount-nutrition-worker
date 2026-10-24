@@ -77,6 +77,20 @@ public class FoodServiceClient {
         }
     }
 
+    /** Empty when the food does not exist or is not visible to the user (404). */
+    public Optional<FoodCandidate> byId(long foodId, long userId, String lang) {
+        try {
+            return Optional.ofNullable(call(() -> client.get()
+                    .uri("/foods/{id}?userId={userId}&lang={lang}", foodId, userId, lang)
+                    .retrieve().body(FoodCandidate.class)));
+        } catch (FoodServiceRejectedException e) {
+            if (e.getCause() instanceof HttpClientErrorException.NotFound) {
+                return Optional.empty();
+            }
+            throw e;
+        }
+    }
+
     public List<FoodCandidate> recentFoods(long userId, int limit) {
         return call(() -> client.get().uri("/users/{id}/recent-foods?limit={limit}", userId, limit)
                 .retrieve().body(new ParameterizedTypeReference<List<FoodCandidate>>() {}));

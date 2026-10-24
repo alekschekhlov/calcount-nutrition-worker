@@ -23,47 +23,71 @@ class BarcodeAndPhotoFlowTest extends WorkerTestBase {
     }
 
     @Test
-    void aBarcodeNeedsNoClaudeAndLogsOneServingMarkedAsAssumed() {
+    void aBarcodeIsNeverLoggedItOffersTheProductToPick() {
         wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
-        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9820}]", 1, 76.3));
         UUID id = UUID.randomUUID();
 
         var json = process(id, barcodeRequest(id)).json();
 
-        assertThat(json.get("status").asString()).isEqualTo("saved");
-        var item = json.get("items").get(0);
-        assertThat(item.get("name").asString()).isEqualTo("Yogur natural");
-        assertThat(item.get("grams").asDouble()).isEqualTo(125.0);
-        assertThat(item.get("assumed_grams").asBoolean()).isTrue();
-        assertThat(item.get("kcal").asDouble()).isEqualTo(76.3);          // 61 * 125 / 100 = 76.25
-        assertThat(item.get("protein").asDouble()).isEqualTo(4.4);
-        assertThat(item.get("source").asString()).isEqualTo("off");
-        assertThat(item.get("raw_text").asString()).isEqualTo(BARCODE);
-        assertThat(anthropicCalls()).isEmpty();
+        assertThat(json.get("status").asString()).isEqualTo("choose_product");
+        assertThat(json.get("items").isNull()).isTrue();
+        assertThat(json.get("day_totals").isNull()).isTrue();
+        var choice = json.get("product_choice");
+        assertThat(choice.get("barcode").asString()).isEqualTo(BARCODE);
+        assertThat(choice.get("suggested_grams").isNull()).isTrue();
+        assertThat(choice.get("choices")).hasSize(1);
+        var product = choice.get("choices").get(0);
+        assertThat(product.get("food_id").asLong()).isEqualTo(77);
+        assertThat(product.get("name").asString()).isEqualTo("Yogur natural");
+        assertThat(product.get("brand").asString()).isEqualTo("Hacendado");
+        assertThat(product.get("serving_g").asDouble()).isEqualTo(125.0);
+        assertThat(product.get("per100g").get("kcal").asDouble()).isEqualTo(61.0);
+        assertThat(product.get("source").asString()).isEqualTo("off");
+        assertThat(product.get("verification").asString()).isEqualTo("verified");
         wiremock.verify(1, getRequestedFor(urlPathEqualTo("/foods/barcode/" + BARCODE))
                 .withQueryParam("userId", equalTo("42")).withQueryParam("country", equalTo("ES"))
                 .withQueryParam("lang", equalTo("es")));
-        wiremock.verify(1, postRequestedFor(urlPathEqualTo("/entries"))
-                .withHeader("Idempotency-Key", equalTo(id.toString()))
-                .withRequestBody(matchingJsonPath("$.items[0].foodId", equalTo("77")))
-                .withRequestBody(matchingJsonPath("$.items[0].grams", equalTo("125")))
-                .withRequestBody(matchingJsonPath("$.items[0].source", equalTo("off"))));
-        assertThat(aliasCalls()).as("a barcode is already an exact match").isEmpty();
-        assertThat(usageCalls()).as("no Claude call, no tokens").isEmpty();
+        // Nothing is written and Claude is not asked.
+        assertThat(entriesCalls()).isEmpty();
+        assertThat(aliasCalls()).isEmpty();
+        assertThat(usageCalls()).isEmpty();
+        assertThat(anthropicCalls()).isEmpty();
     }
 
     @Test
-    void aProductWithoutAServingSizeIsLoggedAsOneHundredGrams() {
-        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE))
-                .willReturn(okJson(Stubs.YOGURT.replace("\"servingG\":125", "\"servingG\":null"))));
-        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9821}]", 1, 61));
+    void aWeightWrittenNextToTheBarcodeIsOnlyASuggestion() {
+        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
         UUID id = UUID.randomUUID();
 
-        var item = process(id, barcodeRequest(id)).json().get("items").get(0);
+        var json = process(id, Stubs.request(id, "barcode", "150 g", BARCODE, null)).json();
 
-        assertThat(item.get("grams").asDouble()).isEqualTo(100.0);
-        assertThat(item.get("assumed_grams").asBoolean()).isTrue();
-        assertThat(item.get("kcal").asDouble()).isEqualTo(61.0);
+        assertThat(json.get("status").asString()).isEqualTo("choose_product");
+        assertThat(json.get("product_choice").get("suggested_grams").asDouble()).isEqualTo(150.0);
+        assertThat(entriesCalls()).as("a weight in the message does not make the barcode loggable").isEmpty();
+        assertThat(anthropicCalls()).isEmpty();
+    }
+
+    @Test
+    void wordsNextToTheBarcodeThatAreNotAWeightAreIgnored() {
+        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "y dos huevos", BARCODE, null)).json();
+
+        assertThat(json.get("status").asString()).isEqualTo("choose_product");
+        assertThat(json.get("product_choice").get("suggested_grams").isNull()).isTrue();
+        assertThat(entriesCalls()).isEmpty();
+    }
+
+    @Test
+    void aProductWithoutAServingSizeHasNoServing() {
+        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE))
+                .willReturn(okJson(Stubs.YOGURT.replace("\"servingG\":125", "\"servingG\":null"))));
+        UUID id = UUID.randomUUID();
+
+        var product = process(id, barcodeRequest(id)).json().get("product_choice").get("choices").get(0);
+
+        assertThat(product.get("serving_g").isNull()).isTrue();
     }
 
     @Test

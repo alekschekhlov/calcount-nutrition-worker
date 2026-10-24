@@ -1,7 +1,7 @@
 # calcount-nutrition-worker
 
 Turns "banana 150 grams and a coffee" into diary entries. Reads `meals.requests.v1`, asks Claude (Spring AI
-2.0, Anthropic) to parse the message with four read-only food tools, validates the answer, computes the
+2.0, Anthropic) to parse the message with three read-only food tools, validates the answer, computes the
 nutrients in code, writes through food-service and publishes `meals.results.v1`. Spec: `../spec.md`
 (nutrition-worker and related sections); messages: `../messages.md`, library `../messages-schema`.
 
@@ -9,10 +9,16 @@ nutrients in code, writes through food-service and publishes `meals.results.v1`.
 
 | Request `kind` | Flow |
 | --- | --- |
-| `text` | Claude (tools `searchFood`, `searchReference`, `lookupBarcode`, `recentFoods`) → validate → entries |
-| `photo` | The photo is downloaded through Telegram `getFile` and attached to the Claude call |
-| `barcode` | No Claude: `GET /foods/barcode/{code}`, one serving (or 100 g), `assumed_grams: true` |
+| `text` | Claude (tools `searchFood`, `searchReference`, `recentFoods`) → validate → entries. The food is named in words, so it is logged at once |
+| `photo` | The photo is downloaded through Telegram `getFile` and attached to the Claude call; logged at once |
+| `barcode` | No Claude and **never logs**: `GET /foods/barcode/{code}` → `choose_product` with the product(s) found and a weight hint parsed from `text` (`150 g`). Unknown barcode → `needs_label_photo` (or `failed` while that flow is off) |
+| `log_food` | No Claude: the user picked a product and a weight. `GET /foods/{id}`, nutrients computed in code, `POST /entries`, `saved` with `assumed_grams: false` |
 | `recipe`, `label_photo` | Not supported yet: answered with `failed` / `internal` |
+
+A message with a barcode is never logged on its first message: a misread digit or a wrong match would silently
+enter the diary. The gateway shows the product(s) as buttons, then asks for the weight (serving, 100 g, the
+written weight, or a typed one); that choice comes back as `log_food`. Barcodes never reach Claude, and there is
+no barcode tool. See "Barcode flow" in `../spec.md`.
 
 Claude never writes: there is no save tool. Weights and nutrients are computed here (`per100 x grams / 100`,
 rounded to 0.1), and every write to food-service carries an `Idempotency-Key` (`request_id`, `request_id:item`,

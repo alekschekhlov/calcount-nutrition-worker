@@ -1,9 +1,11 @@
 package org.calcount.worker.meal;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.calcount.messages.Choice;
 import org.calcount.messages.DayTotals;
 import org.calcount.messages.ErrorBlock;
 import org.calcount.messages.ErrorCode;
@@ -11,10 +13,15 @@ import org.calcount.messages.ItemStatus;
 import org.calcount.messages.LabelRequest;
 import org.calcount.messages.MealRequest;
 import org.calcount.messages.MealResult;
+import org.calcount.messages.Nutrients;
+import org.calcount.messages.ProductChoice;
 import org.calcount.messages.ReplyRef;
 import org.calcount.messages.ResultItem;
 import org.calcount.messages.ResultStatus;
+import org.calcount.messages.Source;
+import org.calcount.messages.Verification;
 import org.calcount.worker.food.EntriesResponse;
+import org.calcount.worker.food.FoodCandidate;
 import org.calcount.worker.meal.MealResolver.Resolution;
 import org.calcount.worker.meal.MealResolver.Resolved;
 import org.calcount.worker.meal.MealResolver.Unresolved;
@@ -49,17 +56,28 @@ public class ResultBuilder {
                 allSaved ? ResultStatus.SAVED : ResultStatus.PARTIAL, items,
                 new DayTotals(totals.date(), totals.entries(), totals.kcal(), totals.protein(), totals.fat(),
                         totals.carbs()),
-                null, null, null, null);
+                null, null, null, null, null);
     }
 
     public MealResult failed(MealRequest request, ErrorCode code, boolean retryable, String detail) {
         return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
-                ResultStatus.FAILED, null, null, null, null, null, new ErrorBlock(code, retryable, detail));
+                ResultStatus.FAILED, null, null, null, null, null, null, new ErrorBlock(code, retryable, detail));
     }
 
     MealResult needsLabelPhoto(MealRequest request) {
         return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
-                ResultStatus.NEEDS_LABEL_PHOTO, null, null, null, new LabelRequest(request.barcode()), null, null);
+                ResultStatus.NEEDS_LABEL_PHOTO, null, null, null, null, new LabelRequest(request.barcode()), null, null);
+    }
+
+    /** The barcode was found: let the user pick the product. Nothing is logged. */
+    MealResult chooseProduct(MealRequest request, FoodCandidate product, BigDecimal suggestedGrams) {
+        var per100g = product.per100g();
+        var choice = new Choice(product.id(), product.name(), product.brand(), product.servingG(),
+                new Nutrients(per100g.kcal(), per100g.protein(), per100g.fat(), per100g.carbs()),
+                Source.fromWire(product.source()), Verification.fromWire(product.verification()));
+        return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
+                ResultStatus.CHOOSE_PRODUCT, null, null, null,
+                new ProductChoice(request.barcode(), suggestedGrams, List.of(choice)), null, null, null);
     }
 
     /** The client block of the request, with message_id turned into reply_to_message_id. */

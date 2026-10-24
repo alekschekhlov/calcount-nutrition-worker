@@ -47,7 +47,6 @@ import org.springframework.stereotype.Service;
 public class MealProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(MealProcessor.class);
-    private static final BigDecimal DEFAULT_PORTION_G = new BigDecimal("100");
     private static final String PHOTO_PROMPT = "What food is in this photo?";
 
     private final FoodServiceClient food;
@@ -70,7 +69,8 @@ public class MealProcessor {
     public MealResult process(MealRequest request) {
         MealResult result = switch (request.kind()) {
             case TEXT, PHOTO -> freeForm(request);
-            case BARCODE -> barcode(request);
+            case BARCODE -> chooseProduct(request);
+            case LOG_FOOD -> logFood(request);
             default -> results.failed(request, ErrorCode.INTERNAL, false,
                     "request kind " + request.kind().wire() + " is not supported yet");
         };
@@ -79,9 +79,13 @@ public class MealProcessor {
         return result;
     }
 
-    // --- barcode: no Claude involved ---
+    // --- barcode: no Claude, and nothing is logged ---
 
-    private MealResult barcode(MealRequest request) {
+    /**
+     * A message with a barcode is never logged on its own: a misread digit or a wrong match would
+     * silently enter the diary. The user is shown the product and picks it and its weight (log_food).
+     */
+    private MealResult chooseProduct(MealRequest request) {
         var user = request.user();
         Optional<FoodCandidate> found = food.barcode(request.barcode(), user.id(), user.country(), user.language());
         if (found.isEmpty()) {
@@ -89,14 +93,32 @@ public class MealProcessor {
                     ? results.needsLabelPhoto(request)
                     : results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "no source knows barcode");
         }
-        FoodCandidate candidate = found.get();
-        // A scan has no weight: one serving if the product has one, else 100 g, and say it was assumed.
-        BigDecimal grams = candidate.servingG() != null ? candidate.servingG() : DEFAULT_PORTION_G;
-        var nutrients = NutrientCalculator.scale(candidate.per100g().kcal(), candidate.per100g().protein(),
-                candidate.per100g().fat(), candidate.per100g().carbs(), grams);
-        Resolved item = new Resolved(0, request.barcode(), candidate.name(), null, candidate.id(),
-                FoodKind.fromWire(candidate.kind()), grams, null, true, nutrients,
-                Source.fromWire(candidate.source()), Verification.fromWire(candidate.verification()), "barcode");
+        return results.chooseProduct(request, found.get(), WeightHint.parse(request.text()));
+    }
+
+    // --- log_food: the user picked a product and a weight ---
+
+    private MealResult logFood(MealRequest request) {
+        var user = request.user();
+        BigDecimal grams = request.grams();
+        if (request.foodId() == null || grams == null || grams.signum() <= 0
+                || grams.compareTo(MealValidator.MAX_GRAMS) > 0) {
+            return results.failed(request, ErrorCode.VALIDATION_FAILED, false,
+                    "log_food needs a food_id and grams between 0 and 5000");
+        }
+        Optional<FoodCandidate> found = food.byId(request.foodId(), user.id(), user.language());
+        if (found.isEmpty()) {
+            return results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "the product is no longer available");
+        }
+        FoodCandidate product = found.get();
+        BigDecimal weight = grams.setScale(1, java.math.RoundingMode.HALF_UP);
+        var nutrients = NutrientCalculator.scale(product.per100g().kcal(), product.per100g().protein(),
+                product.per100g().fat(), product.per100g().carbs(), weight);
+        // The user chose this weight, so it is not an assumed portion.
+        Resolved item = new Resolved(0, weight.stripTrailingZeros().toPlainString() + " g " + product.name(),
+                product.name(), null, product.id(), FoodKind.fromWire(product.kind()), weight, null, false,
+                nutrients, Source.fromWire(product.source()), Verification.fromWire(product.verification()),
+                "direct");
         return save(request, List.of(item));
     }
 

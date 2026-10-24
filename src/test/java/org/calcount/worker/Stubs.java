@@ -33,8 +33,18 @@ public final class Stubs {
                 {"schema_version":1,"request_id":"%s","received_at":"2026-10-24T09:15:02Z",
                  "user":{"id":42,"timezone":"Europe/Madrid","language":"es","country":"ES"},
                  "client":{"provider":"telegram","chat_id":"123456789","message_id":"4567"},
-                 "kind":"%s","text":%s,"barcode":%s,"photo_ref":%s,"override":false}"""
+                 "kind":"%s","text":%s,"barcode":%s,"photo_ref":%s,"override":false,"food_id":null,"grams":null}"""
                 .formatted(requestId, kind, quote(text), quote(barcode), quote(photoRef));
+    }
+
+    /** The user picked a product and a weight (button or typed reply). */
+    public static String logFoodRequest(UUID requestId, Object foodId, Object grams) {
+        return """
+                {"schema_version":1,"request_id":"%s","received_at":"2026-10-24T09:15:02Z",
+                 "user":{"id":42,"timezone":"Europe/Madrid","language":"es","country":"ES"},
+                 "client":{"provider":"telegram","chat_id":"123456789","message_id":"4570"},
+                 "kind":"log_food","text":null,"barcode":null,"photo_ref":null,"override":false,
+                 "food_id":%s,"grams":%s}""".formatted(requestId, foodId, grams);
     }
 
     public static String textRequest(UUID requestId, String text) {
