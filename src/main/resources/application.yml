@@ -1,0 +1,80 @@
+spring:
+  application:
+    name: nutrition-worker
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    # Above the listener's own 45 s wait (KafkaListenerConfig), below terminationGracePeriodSeconds (60 s).
+    timeout-per-shutdown-phase: 50s
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: nutrition-worker
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        # One message includes the Claude call and its retries: it must fit into one poll interval.
+        max.poll.interval.ms: 300000
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    listener:
+      ack-mode: record
+      # One thread per pod; scale with pods (KEDA on consumer lag), at most the partition count.
+      concurrency: 1
+      observation-enabled: true
+    template:
+      observation-enabled: true
+  ai:
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:}
+      timeout: 30s
+      max-retries: 2
+      chat:
+        model: claude-haiku-5-5
+        max-tokens: 2048
+        cache-options:
+          strategy: SYSTEM_AND_TOOLS
+    tools:
+      # A failing tool (food-service down) must fail the message so Kafka retries it. The default hands
+      # the error to the model, which could then invent an estimate and save wrong data.
+      throw-exception-on-error: true
+      limits:
+        max-total-tool-calls: 8
+        on-limit-exceeded: RETURN_ERROR_RESPONSE
+
+server:
+  shutdown: graceful
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
+
+worker:
+  food-service:
+    base-url: ${FOOD_SERVICE_URL:http://localhost:8080}
+  telegram:
+    base-url: ${TELEGRAM_BASE_URL:https://api.telegram.org}
+    bot-token: ${TELEGRAM_BOT_TOKEN:}

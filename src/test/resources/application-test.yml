@@ -1,0 +1,13 @@
+spring:
+  ai:
+    anthropic:
+      api-key: test-key
+      max-retries: 0
+worker:
+  telegram:
+    bot-token: TESTTOKEN
+  retry:
+    initial-interval: 50ms
+    multiplier: 1.5
+    max-interval: 200ms
+    max-retries: 2
