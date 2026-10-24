@@ -159,4 +159,28 @@ class MealFlowTest extends WorkerTestBase {
         assertThat(aliasCalls()).allSatisfy(call ->
                 assertThat(call.getHeader("Idempotency-Key")).isEqualTo(id + ":0"));
     }
+
+    @Test
+    void aBarcodeWrittenTogetherWithAWeightIsLookedUpByClaudeAndUsesThatWeight() {
+        Stubs.anthropicToolThenAnswer(wiremock,
+                Stubs.claudeToolUse("toolu_1", "lookupBarcode", "{\"barcode\":\"8410000000000\"}", 100, 20),
+                Stubs.claudeText("""
+                        {"items":[{"rawText":"8410000000000 150 g","displayName":"Yogur natural",
+                          "canonicalName":"natural yogurt","grams":150,"assumedGrams":false,"foodId":77}]}""", 160, 40));
+        wiremock.stubFor(com.github.tomakehurst.wiremock.client.WireMock
+                .get(urlPathEqualTo("/foods/barcode/8410000000000"))
+                .willReturn(com.github.tomakehurst.wiremock.client.WireMock.okJson(Stubs.YOGURT)));
+        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9830}]", 1, 91.5));
+
+        var json = processText(UUID.randomUUID(), "8410000000000 150 g").json();
+
+        assertThat(json.get("status").asString()).isEqualTo("saved");
+        var item = json.get("items").get(0);
+        assertThat(item.get("grams").asDouble()).isEqualTo(150.0);          // the user's weight, not the serving
+        assertThat(item.get("assumed_grams").asBoolean()).isFalse();
+        assertThat(item.get("kcal").asDouble()).isEqualTo(91.5);            // 61 * 150 / 100
+        assertThat(barcodeCalls()).hasSize(1);
+        assertThat(aliasCalls()).as("a barcode is already an exact match").isEmpty();
+        assertThat(anthropicCalls().get(0).getBodyAsString()).contains("lookupBarcode").contains("8410000000000 150 g");
+    }
 }
