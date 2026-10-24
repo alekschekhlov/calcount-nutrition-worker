@@ -1,6 +1,5 @@
 package org.calcount.worker.meal;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -70,14 +69,14 @@ public class ResultBuilder {
     }
 
     /** The barcode was found: let the user pick the product. Nothing is logged. */
-    MealResult chooseProduct(MealRequest request, FoodCandidate product, BigDecimal suggestedGrams) {
+    MealResult chooseProduct(MealRequest request, FoodCandidate product) {
         var per100g = product.per100g();
         var choice = new Choice(product.id(), product.name(), product.brand(), product.servingG(),
                 new Nutrients(per100g.kcal(), per100g.protein(), per100g.fat(), per100g.carbs()),
                 Source.fromWire(product.source()), Verification.fromWire(product.verification()));
         return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
                 ResultStatus.CHOOSE_PRODUCT, null, null, null,
-                new ProductChoice(request.barcode(), suggestedGrams, List.of(choice)), null, null, null);
+                new ProductChoice(request.barcode(), List.of(choice)), null, null, null);
     }
 
     /** The client block of the request, with message_id turned into reply_to_message_id. */

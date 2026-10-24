@@ -69,7 +69,7 @@ public class MealProcessor {
     public MealResult process(MealRequest request) {
         MealResult result = switch (request.kind()) {
             case TEXT, PHOTO -> freeForm(request);
-            case BARCODE -> chooseProduct(request);
+            case BARCODE -> barcode(request);
             case LOG_FOOD -> logFood(request);
             default -> results.failed(request, ErrorCode.INTERNAL, false,
                     "request kind " + request.kind().wire() + " is not supported yet");
@@ -79,21 +79,61 @@ public class MealProcessor {
         return result;
     }
 
-    // --- barcode: no Claude, and nothing is logged ---
+    // --- barcode: alone it logs nothing, with a quantity it logs at once ---
 
     /**
-     * A message with a barcode is never logged on its own: a misread digit or a wrong match would
-     * silently enter the diary. The user is shown the product and picks it and its weight (log_food).
+     * A barcode says what the product is, not how much was eaten, and a misread digit or a wrong match
+     * would silently enter the diary. So a barcode on its own only offers the product (the user then
+     * picks the product and the weight: log_food). With a quantity next to it the user has said how
+     * much, and the meal is logged at once.
      */
+    private MealResult barcode(MealRequest request) {
+        String quantity = request.text();
+        if (quantity == null || quantity.isBlank()) {
+            return chooseProduct(request);
+        }
+        BigDecimal grams = WeightHint.parse(quantity);
+        return grams != null ? logBarcodeWithWeight(request, grams) : barcodeWithQuantity(request);
+    }
+
+    /** The product to pick, or the label photo flow / an answer when no source knows the barcode. */
     private MealResult chooseProduct(MealRequest request) {
         var user = request.user();
         Optional<FoodCandidate> found = food.barcode(request.barcode(), user.id(), user.country(), user.language());
-        if (found.isEmpty()) {
-            return properties.labelPhotoEnabled()
-                    ? results.needsLabelPhoto(request)
-                    : results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "no source knows barcode");
+        return found.isPresent() ? results.chooseProduct(request, found.get()) : unknownBarcode(request);
+    }
+
+    private MealResult unknownBarcode(MealRequest request) {
+        return properties.labelPhotoEnabled()
+                ? results.needsLabelPhoto(request)
+                : results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "no source knows barcode");
+    }
+
+    /** A plain weight in grams next to the barcode: read in code, no Claude. */
+    private MealResult logBarcodeWithWeight(MealRequest request, BigDecimal grams) {
+        var user = request.user();
+        Optional<FoodCandidate> found = food.barcode(request.barcode(), user.id(), user.country(), user.language());
+        return found.isPresent() ? logProduct(request, found.get(), grams) : unknownBarcode(request);
+    }
+
+    /**
+     * Any other quantity ("one cup", "2 pieces", "150 g and 2 eggs"): Claude looks the barcode up and
+     * converts the quantity. Only an answer that resolves the barcode product with a stated quantity is
+     * logged; anything else (no quantity, the barcode not used, an unusable answer) is not guessed at and
+     * the user gets the product to pick instead.
+     */
+    private MealResult barcodeWithQuantity(MealRequest request) {
+        Understanding understood = understand(request, request.barcode() + " " + request.text().trim(), null);
+        if (understood.failure() == null && statesBarcodeQuantity(understood.resolutions())) {
+            return save(request, understood.resolutions());
         }
-        return results.chooseProduct(request, found.get(), WeightHint.parse(request.text()));
+        return chooseProduct(request);
+    }
+
+    private static boolean statesBarcodeQuantity(List<Resolution> resolutions) {
+        List<Resolved> barcodeItems = resolutions.stream().filter(Resolved.class::isInstance)
+                .map(Resolved.class::cast).filter(item -> "barcode".equals(item.matchType())).toList();
+        return !barcodeItems.isEmpty() && barcodeItems.stream().noneMatch(Resolved::assumedGrams);
     }
 
     // --- log_food: the user picked a product and a weight ---
@@ -110,11 +150,17 @@ public class MealProcessor {
         if (found.isEmpty()) {
             return results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "the product is no longer available");
         }
-        FoodCandidate product = found.get();
+        return logProduct(request, found.get(), grams);
+    }
+
+    /** One product at a weight the user stated (or chose), so it is not an assumed portion. */
+    private MealResult logProduct(MealRequest request, FoodCandidate product, BigDecimal grams) {
+        if (grams.signum() <= 0 || grams.compareTo(MealValidator.MAX_GRAMS) > 0) {
+            return results.failed(request, ErrorCode.VALIDATION_FAILED, false, "the weight must be 0 to 5000 g");
+        }
         BigDecimal weight = grams.setScale(1, java.math.RoundingMode.HALF_UP);
         var nutrients = NutrientCalculator.scale(product.per100g().kcal(), product.per100g().protein(),
                 product.per100g().fat(), product.per100g().carbs(), weight);
-        // The user chose this weight, so it is not an assumed portion.
         Resolved item = new Resolved(0, weight.stripTrailingZeros().toPlainString() + " g " + product.name(),
                 product.name(), null, product.id(), FoodKind.fromWire(product.kind()), weight, null, false,
                 nutrients, Source.fromWire(product.source()), Verification.fromWire(product.verification()),
@@ -132,7 +178,15 @@ public class MealProcessor {
         if (text.isEmpty()) {
             return results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "the message has no text and no photo");
         }
+        Understanding understood = understand(request, text, photo);
+        return understood.failure() != null ? understood.failure() : save(request, understood.resolutions());
+    }
 
+    /** Items ready to save, or the failed result that ends the request. */
+    private record Understanding(List<Resolution> resolutions, MealResult failure) {}
+
+    /** Asks Claude, validates (with one corrective call), and resolves the items; nothing is saved here. */
+    private Understanding understand(MealRequest request, String text, Photo photo) {
         Attempt attempt = ask(request, text, photo, null);
         if (!attempt.problems().isEmpty()) {
             // One more call with the reasons; the second answer decides.
@@ -141,24 +195,27 @@ public class MealProcessor {
         boolean unusable = attempt.meal() == null
                 || attempt.problems().stream().anyMatch(p -> p.kind() == Kind.STRUCTURAL);
         if (unusable) {
-            return results.failed(request, ErrorCode.VALIDATION_FAILED, false,
-                    "Claude's answer failed validation twice");
+            return failure(results.failed(request, ErrorCode.VALIDATION_FAILED, false,
+                    "Claude's answer failed validation twice"));
         }
         if (attempt.meal().items().isEmpty()) {
-            return results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "the message contains no food");
+            return failure(results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "the message contains no food"));
         }
 
         // What is left are items whose own estimate is implausible: they are rejected, the rest is saved.
         Set<Integer> rejected = attempt.problems().stream().map(Problem::index).collect(Collectors.toSet());
         List<Resolution> resolutions = MealResolver.resolve(attempt.meal(), attempt.seen(), rejected);
-        List<Resolved> saved = resolutions.stream().filter(Resolved.class::isInstance).map(Resolved.class::cast)
-                .toList();
-        if (saved.isEmpty()) {
-            return rejected.isEmpty()
+        boolean anySaved = resolutions.stream().anyMatch(Resolved.class::isInstance);
+        if (!anySaved) {
+            return failure(rejected.isEmpty()
                     ? results.failed(request, ErrorCode.NO_FOOD_FOUND, false, "nothing in the message could be matched")
-                    : results.failed(request, ErrorCode.VALIDATION_FAILED, false, "every estimate was implausible");
+                    : results.failed(request, ErrorCode.VALIDATION_FAILED, false, "every estimate was implausible"));
         }
-        return save(request, resolutions);
+        return new Understanding(resolutions, null);
+    }
+
+    private static Understanding failure(MealResult result) {
+        return new Understanding(List.of(), result);
     }
 
     /** What one call to Claude produced: a usable-or-not meal, the foods it saw, and what is wrong with it. */

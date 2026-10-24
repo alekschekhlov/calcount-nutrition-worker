@@ -10,8 +10,8 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
 /**
- * The read-only tools of Claude. There is deliberately no barcode tool: a message with a barcode never
- * reaches Claude, it is answered by the barcode flow (the user picks the product and the weight).
+ * The read-only tools of Claude. lookupBarcode is only used for a barcode written together with a quantity
+ * ("8410000000000 one cup"); a barcode on its own never reaches Claude (the user picks the product).
  * There is deliberately no "save" tool: a model that calls it twice, or
  * with the wrong weight, would go unnoticed. userId, language and country reach the tools through
  * ToolContext and are never sent to the model. Every candidate a tool returns is remembered in
@@ -56,6 +56,18 @@ public class FoodTools {
         Map<String, Object> ctx = context.getContext();
         return remember(context, food.referenceSearch(query, localName, (String) ctx.get(LANGUAGE),
                 (String) ctx.get(COUNTRY)));
+    }
+
+    @Tool(description = "Looks up a packaged product by its barcode (8 to 14 digits). Returns the product, or null.")
+    public FoodCandidate lookupBarcode(
+            @ToolParam(description = "The barcode digits") String barcode, ToolContext context) {
+        Map<String, Object> ctx = context.getContext();
+        FoodCandidate found = food.barcode(barcode, (Long) ctx.get(USER_ID), (String) ctx.get(COUNTRY),
+                (String) ctx.get(LANGUAGE)).orElse(null);
+        if (found != null) {
+            remember(context, List.of(found));
+        }
+        return found;
     }
 
     @Tool(description = """

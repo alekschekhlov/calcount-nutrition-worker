@@ -22,9 +22,19 @@ class BarcodeAndPhotoFlowTest extends WorkerTestBase {
         return Stubs.request(id, "barcode", null, BARCODE, null);
     }
 
-    @Test
-    void aBarcodeIsNeverLoggedItOffersTheProductToPick() {
+    private void productStub() {
         wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
+    }
+
+    private static String barcodeAnswer(String grams, boolean assumed, String extraItems) {
+        return """
+                {"items":[{"rawText":"%s","displayName":"Yogur natural","canonicalName":"natural yogurt",
+                  "grams":%s,"assumedGrams":%s,"foodId":77}%s]}""".formatted(BARCODE, grams, assumed, extraItems);
+    }
+
+    @Test
+    void aBarcodeOnItsOwnIsNeverLoggedItOffersTheProductToPick() {
+        productStub();
         UUID id = UUID.randomUUID();
 
         var json = process(id, barcodeRequest(id)).json();
@@ -34,7 +44,6 @@ class BarcodeAndPhotoFlowTest extends WorkerTestBase {
         assertThat(json.get("day_totals").isNull()).isTrue();
         var choice = json.get("product_choice");
         assertThat(choice.get("barcode").asString()).isEqualTo(BARCODE);
-        assertThat(choice.get("suggested_grams").isNull()).isTrue();
         assertThat(choice.get("choices")).hasSize(1);
         var product = choice.get("choices").get(0);
         assertThat(product.get("food_id").asLong()).isEqualTo(77);
@@ -55,27 +64,132 @@ class BarcodeAndPhotoFlowTest extends WorkerTestBase {
     }
 
     @Test
-    void aWeightWrittenNextToTheBarcodeIsOnlyASuggestion() {
-        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
+    void aBarcodeWithGramsIsLoggedAtOnceWithoutClaude() {
+        productStub();
+        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9840}]", 1, 91.5));
         UUID id = UUID.randomUUID();
 
         var json = process(id, Stubs.request(id, "barcode", "150 g", BARCODE, null)).json();
 
-        assertThat(json.get("status").asString()).isEqualTo("choose_product");
-        assertThat(json.get("product_choice").get("suggested_grams").asDouble()).isEqualTo(150.0);
-        assertThat(entriesCalls()).as("a weight in the message does not make the barcode loggable").isEmpty();
-        assertThat(anthropicCalls()).isEmpty();
+        assertThat(json.get("status").asString()).isEqualTo("saved");
+        var item = json.get("items").get(0);
+        assertThat(item.get("name").asString()).isEqualTo("Yogur natural");
+        assertThat(item.get("grams").asDouble()).isEqualTo(150.0);
+        assertThat(item.get("assumed_grams").asBoolean()).as("the user said how much").isFalse();
+        assertThat(item.get("kcal").asDouble()).isEqualTo(91.5);              // 61 * 150 / 100
+        wiremock.verify(1, postRequestedFor(urlPathEqualTo("/entries"))
+                .withHeader("Idempotency-Key", equalTo(id.toString()))
+                .withRequestBody(matchingJsonPath("$.items[0].foodId", equalTo("77")))
+                .withRequestBody(matchingJsonPath("$.items[0].grams", equalTo("150.0"))));
+        assertThat(anthropicCalls()).as("a plain weight is read in code").isEmpty();
+        assertThat(usageCalls()).isEmpty();
+        assertThat(aliasCalls()).isEmpty();
     }
 
     @Test
-    void wordsNextToTheBarcodeThatAreNotAWeightAreIgnored() {
-        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(okJson(Stubs.YOGURT)));
+    void aBarcodeWithGramsOfAProductNobodyKnowsIsNotFound() {
+        wiremock.stubFor(get(urlPathEqualTo("/foods/barcode/" + BARCODE)).willReturn(aResponse().withStatus(404)));
         UUID id = UUID.randomUUID();
 
-        var json = process(id, Stubs.request(id, "barcode", "y dos huevos", BARCODE, null)).json();
+        var json = process(id, Stubs.request(id, "barcode", "150 g", BARCODE, null)).json();
+
+        assertThat(json.get("error").get("code").asString()).isEqualTo("no_food_found");
+        assertThat(entriesCalls()).isEmpty();
+    }
+
+    @Test
+    void aQuantityInWordsIsConvertedByClaudeAndLoggedAtOnce() {
+        productStub();
+        Stubs.anthropicToolThenAnswer(wiremock,
+                Stubs.claudeToolUse("toolu_1", "lookupBarcode", "{\"barcode\":\"" + BARCODE + "\"}", 100, 20),
+                Stubs.claudeText(barcodeAnswer("240", false, ""), 160, 40));
+        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9841}]", 1, 146.4));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "one cup", BARCODE, null)).json();
+
+        assertThat(json.get("status").asString()).isEqualTo("saved");
+        var item = json.get("items").get(0);
+        assertThat(item.get("grams").asDouble()).isEqualTo(240.0);
+        assertThat(item.get("assumed_grams").asBoolean()).isFalse();
+        assertThat(item.get("kcal").asDouble()).isEqualTo(146.4);              // 61 * 240 / 100
+        assertThat(anthropicCalls().get(0).getBodyAsString()).contains(BARCODE + " one cup").contains("lookupBarcode");
+        assertThat(usageCalls()).as("a Claude call was made, its tokens are counted").hasSize(1);
+        assertThat(aliasCalls()).as("a barcode is already an exact match").isEmpty();
+    }
+
+    @Test
+    void aBarcodeNextToOtherFoodIsLoggedAsAWhole() {
+        productStub();
+        Stubs.anthropicToolThenAnswer(wiremock,
+                Stubs.claudeToolUse("toolu_1", "lookupBarcode", "{\"barcode\":\"" + BARCODE + "\"}", 100, 20),
+                Stubs.claudeText(barcodeAnswer("150", false, """
+                        ,{"rawText":"2 eggs","displayName":"Huevos","canonicalName":"eggs","grams":110,
+                          "assumedGrams":true,"estimate":{"kcal":143,"protein":12.6,"fat":9.5,"carbs":0.7}}"""),
+                        160, 40));
+        Stubs.foodEntries(wiremock, Stubs.entriesResponse(
+                "[{\"itemIndex\":0,\"entryId\":9842},{\"itemIndex\":1,\"entryId\":9843}]", 2, 249));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "150 g and 2 eggs", BARCODE, null)).json();
+
+        assertThat(json.get("status").asString()).isEqualTo("saved");
+        assertThat(json.get("items")).hasSize(2);
+        wiremock.verify(1, postRequestedFor(urlPathEqualTo("/entries"))
+                .withRequestBody(matchingJsonPath("$.items.length()", equalTo("2"))));
+    }
+
+    @Test
+    void aBarcodeWithoutAnyAmountOffersTheProductInsteadOfGuessing() {
+        productStub();
+        Stubs.anthropicToolThenAnswer(wiremock,
+                Stubs.claudeToolUse("toolu_1", "lookupBarcode", "{\"barcode\":\"" + BARCODE + "\"}", 100, 20),
+                Stubs.claudeText(barcodeAnswer("125", true, ""), 160, 40));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "yogur", BARCODE, null)).json();
 
         assertThat(json.get("status").asString()).isEqualTo("choose_product");
-        assertThat(json.get("product_choice").get("suggested_grams").isNull()).isTrue();
+        assertThat(json.get("product_choice").get("choices").get(0).get("food_id").asLong()).isEqualTo(77);
+        assertThat(entriesCalls()).as("an assumed portion is not logged for a barcode").isEmpty();
+        assertThat(usageCalls()).as("the Claude call still cost tokens").hasSize(1);
+    }
+
+    @Test
+    void whenClaudeDoesNotUseTheBarcodeNothingIsLogged() {
+        productStub();
+        Stubs.anthropicAlways(wiremock, Stubs.claudeText("""
+                {"items":[{"rawText":"dos huevos","displayName":"Huevos","canonicalName":"eggs","grams":110,
+                  "assumedGrams":false,"estimate":{"kcal":143,"protein":12.6,"fat":9.5,"carbs":0.7}}]}""", 100, 20));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "dos huevos", BARCODE, null)).json();
+
+        assertThat(json.get("status").asString()).isEqualTo("choose_product");
+        assertThat(entriesCalls()).isEmpty();
+    }
+
+    @Test
+    void anAnswerClaudeCannotUseStillLeavesTheUserWithTheProduct() {
+        productStub();
+        Stubs.anthropicAlways(wiremock, Stubs.claudeText("{\"items\":\"nope\"}", 50, 5));
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "una taza", BARCODE, null)).json();
+
+        assertThat(json.get("status").asString()).isEqualTo("choose_product");
+        assertThat(entriesCalls()).isEmpty();
+    }
+
+    @Test
+    void whenClaudeIsDownTheBarcodeMessageIsRetriedLikeAnyOther() {
+        productStub();
+        Stubs.anthropicStatus(wiremock, 529);
+        UUID id = UUID.randomUUID();
+
+        var json = process(id, Stubs.request(id, "barcode", "una taza", BARCODE, null)).json();
+
+        assertThat(json.get("error").get("code").asString()).isEqualTo("llm_unavailable");
         assertThat(entriesCalls()).isEmpty();
     }
 

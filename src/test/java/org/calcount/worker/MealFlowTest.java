@@ -85,9 +85,7 @@ class MealFlowTest extends WorkerTestBase {
                 .doesNotContain("123456789");
         // The prompt knows the language and country; the four read-only tools are offered, nothing else.
         assertThat(firstCall).contains("The user writes in es").contains("shops in ES");
-        assertThat(firstCall).contains("searchFood", "searchReference", "recentFoods");
-        // A barcode never reaches Claude: the barcode flow answers it, so there is no tool to log one.
-        assertThat(firstCall).doesNotContain("lookupBarcode");
+        assertThat(firstCall).contains("searchFood", "searchReference", "lookupBarcode", "recentFoods");
         assertThat(firstCall).doesNotContainIgnoringCase("saveEntry");
         // Model and limits from the configuration; prompt caching on the system prompt and tools.
         assertThat(firstCall).contains("\"model\":\"claude-haiku-5-5\"").contains("\"max_tokens\":2048")
