@@ -69,13 +69,25 @@ class TelegramPhotoFetcher implements PhotoFetcher {
             }
             return new Photo(bytes, mimeType(path.toString()));
         } catch (ResourceAccessException | HttpServerErrorException e) {
-            throw new PhotoUnavailableException("Telegram did not answer", e);
+            throw new PhotoUnavailableException("Telegram did not answer: " + why(e), e);
         } catch (HttpClientErrorException e) {
             if (e.getStatusCode().value() == 429) {
                 throw new PhotoUnavailableException("Telegram asked to slow down", e);
             }
             throw new PhotoRejectedException("Telegram refused the file request: " + e.getStatusCode(), e);
         }
+    }
+
+    /** What went wrong, for logs: the status or the root cause, with the bot token (part of every URL) hidden. */
+    private String why(Exception e) {
+        if (e instanceof HttpServerErrorException server) {
+            return server.getStatusCode().toString();
+        }
+        Throwable root = e;
+        while (root.getCause() != null) {
+            root = root.getCause();
+        }
+        return (root.getClass().getSimpleName() + ": " + root.getMessage()).replace(token, "***");
     }
 
     /** Guesses the image type from the file extension; JPEG when unknown. */
