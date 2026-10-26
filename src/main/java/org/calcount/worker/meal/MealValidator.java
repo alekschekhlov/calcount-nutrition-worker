@@ -25,10 +25,16 @@ final class MealValidator {
     /** STRUCTURAL: the answer cannot be used. ESTIMATE: only this item's own numbers are implausible. */
     enum Kind { STRUCTURAL, ESTIMATE }
 
+    /** One problem with the item at {@code index} (0-based). */
     record Problem(int index, Kind kind, String message) {}
 
     private MealValidator() {}
 
+    /**
+     * @param seen the foods tools returned during the call
+     * @return the problems per item index (0-based), empty when the answer is fine. Items Claude marked
+     *         unresolved are skipped; an item has at most one problem
+     */
     static List<Problem> validate(ParsedMeal meal, Map<Long, FoodCandidate> seen) {
         List<Problem> problems = new ArrayList<>();
         List<ParsedItem> items = meal.items();
@@ -50,7 +56,7 @@ final class MealValidator {
         return problems;
     }
 
-    /** The problems as text for the one corrective call to Claude. */
+    /** The problems as text for the one corrective call to Claude; items are numbered from 1 for the model. */
     static String describe(List<Problem> problems) {
         StringBuilder text = new StringBuilder();
         for (Problem problem : problems) {
@@ -59,6 +65,7 @@ final class MealValidator {
         return text.toString();
     }
 
+    /** Exactly one of foodId and estimate, the id came from a tool, and the weight is usable. */
     private static List<String> structural(ParsedItem item, Map<Long, FoodCandidate> seen) {
         List<String> problems = new ArrayList<>();
         boolean hasFood = item.foodId() != null;
@@ -73,6 +80,7 @@ final class MealValidator {
         return problems;
     }
 
+    /** Grams xor pieces; pieces are converted through the serving size before the 0 to 5000 g check. */
     private static void weight(ParsedItem item, FoodCandidate food, List<String> problems) {
         BigDecimal grams = item.grams();
         BigDecimal pieces = item.pieces();

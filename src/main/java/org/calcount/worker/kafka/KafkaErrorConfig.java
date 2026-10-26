@@ -32,6 +32,11 @@ class KafkaErrorConfig {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaErrorConfig.class);
 
+    /**
+     * Retryable failures wait out the backoff of {@code worker.retry.*}; a {@link NonRetryableException}
+     * skips it. When retries run out (or at once), the recoverer parks the record in the DLQ and publishes
+     * a failed result built from the same {@link ErrorCodes} mapping.
+     */
     @Bean
     DefaultErrorHandler kafkaErrorHandler(KafkaTemplate<String, String> template, ResultPublisher publisher,
             ResultBuilder results, JsonMapper mapper, WorkerProperties properties) {
@@ -61,6 +66,7 @@ class KafkaErrorConfig {
         return handler;
     }
 
+    /** Publishes a failed result for the request in the dead record; an unparseable record is only logged. */
     private static void tellTheUser(ConsumerRecord<?, ?> record, Exception failure, ResultPublisher publisher,
             ResultBuilder results, JsonMapper mapper) {
         MealRequest request;

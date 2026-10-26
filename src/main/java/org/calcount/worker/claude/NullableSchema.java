@@ -16,6 +16,13 @@ final class NullableSchema {
 
     private NullableSchema() {}
 
+    /**
+     * Recursive copy of the schema (properties and array items) with {@code "null"} added to the type of
+     * every property that is not listed under {@code required}. Other keywords are left as they are.
+     *
+     * @param schema a generated JSON schema (as from BeanOutputConverter.getJsonSchemaMap); not modified
+     * @return the relaxed copy, for validation only
+     */
     @SuppressWarnings("unchecked")
     static Map<String, Object> permitNulls(Map<String, Object> schema) {
         Map<String, Object> copy = new LinkedHashMap<>(schema);

@@ -30,9 +30,15 @@ import org.springframework.stereotype.Component;
 @Component
 public class ResultBuilder {
 
+    /** Schema version of meals.results.v1 written into every result and header. */
     static final int SCHEMA_VERSION = 1;
 
-    /** Every item saved: status saved; some not found: partial. */
+    /**
+     * Every item saved: status saved; some not found: partial.
+     *
+     * @param resolutions all items of the meal, in order
+     * @param response food-service answer for the saved ones (entry ids and day totals)
+     */
     MealResult saved(MealRequest request, List<Resolution> resolutions, EntriesResponse response) {
         Map<Integer, Long> entryIds = response.entries().stream()
                 .collect(Collectors.toMap(EntriesResponse.EntryRef::itemIndex, EntriesResponse.EntryRef::entryId));
@@ -58,11 +64,18 @@ public class ResultBuilder {
                 null, null, null, null, null);
     }
 
+    /**
+     * Status failed with an error block; also used by the error handler after the retries ran out.
+     *
+     * @param retryable whether the same request may succeed later
+     * @param detail short English text for logs and support, never shown as such to the user
+     */
     public MealResult failed(MealRequest request, ErrorCode code, boolean retryable, String detail) {
         return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
                 ResultStatus.FAILED, null, null, null, null, null, null, new ErrorBlock(code, retryable, detail));
     }
 
+    /** Asks the gateway to request a nutrition-table photo for the unknown barcode of the request. */
     MealResult needsLabelPhoto(MealRequest request) {
         return new MealResult(SCHEMA_VERSION, request.requestId(), reply(request), request.user().language(),
                 ResultStatus.NEEDS_LABEL_PHOTO, null, null, null, null, new LabelRequest(request.barcode()), null, null);

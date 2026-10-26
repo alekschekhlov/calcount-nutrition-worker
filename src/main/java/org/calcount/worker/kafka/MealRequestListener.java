@@ -33,6 +33,13 @@ class MealRequestListener {
         this.mapper = mapper;
     }
 
+    /**
+     * Processes one record: puts request_id and user_id into the logging context for its duration,
+     * runs {@link MealProcessor#process} and publishes the result. Any exception goes to the error handler
+     * ({@link KafkaErrorConfig}) and the offset is not committed.
+     *
+     * @throws UnparseableMessageException the record is not a usable request (not retried)
+     */
     @KafkaListener(topics = Topics.MEALS_REQUESTS, groupId = "nutrition-worker")
     void onRequest(ConsumerRecord<String, String> record) {
         MealRequest request = parse(record);
@@ -47,7 +54,13 @@ class MealRequestListener {
         }
     }
 
-    /** Parses and checks the fields everything below relies on. */
+    /**
+     * Parses and checks the fields everything below relies on. Static so the error handler can reuse it to
+     * address the failed result.
+     *
+     * @param json the record value
+     * @throws UnparseableMessageException invalid JSON, or requestId, user, client or kind is missing
+     */
     static MealRequest parse(JsonMapper mapper, String json) {
         try {
             MealRequest request = mapper.readValue(json, MealRequest.class);

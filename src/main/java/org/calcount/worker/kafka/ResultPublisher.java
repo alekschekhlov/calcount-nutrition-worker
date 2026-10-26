@@ -25,7 +25,13 @@ public class ResultPublisher {
         this.mapper = mapper;
     }
 
-    /** The key is the internal user id, so all messages of one user stay in order. */
+    /**
+     * Sends the result with the request_id and schema_version headers and blocks until the broker
+     * acknowledges (up to 15 s), because the caller commits the request offset right after.
+     * The key is the internal user id, so all messages of one user stay in order.
+     *
+     * @throws IllegalStateException on timeout, send failure or interruption (retried by the error handler)
+     */
     public void publish(long userId, MealResult result) {
         ProducerRecord<String, String> record = new ProducerRecord<>(Topics.MEALS_RESULTS, String.valueOf(userId),
                 mapper.writeValueAsString(result));

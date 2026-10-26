@@ -41,7 +41,9 @@ import org.springframework.stereotype.Service;
  * validates, computes nutrients and talks to food-service. Retryable failures are thrown for the
  * Kafka error handler; a finished answer, good or bad, is returned as a result.
  *
- * Every write is idempotent (Idempotency-Key = request_id), so a redelivered message is safe.
+ * Every write is idempotent (Idempotency-Key = request_id, request_id:item_index for aliases), except
+ * token usage, which is keyed by a fresh llmCallId per Claude call, so a redelivered message is safe.
+ * Claude calls and food-service writes happen only here and in the tools; Claude never writes.
  */
 @Service
 public class MealProcessor {
@@ -66,6 +68,17 @@ public class MealProcessor {
         this.metrics = metrics;
     }
 
+    /**
+     * Handles one request by kind: text and photo go through Claude, barcode and log_food are mostly
+     * decided in code. Counts the outcome in the worker.results metric.
+     *
+     * @return the finished result: saved, partial, choose_product, needs_label_photo or failed for a
+     *         final problem (validation, nothing found, unsupported kind such as recipe and label_photo)
+     * @throws org.calcount.worker.food.FoodServiceUnavailableException food-service is down (retry)
+     * @throws org.calcount.worker.claude.ClaudeUnavailableException Claude is down (retry)
+     * @throws org.calcount.worker.client.PhotoUnavailableException the photo download failed (retry)
+     * @throws org.calcount.worker.NonRetryableException a rejected call or photo (dead letter)
+     */
     public MealResult process(MealRequest request) {
         MealResult result = switch (request.kind()) {
             case TEXT, PHOTO -> freeForm(request);
@@ -103,6 +116,7 @@ public class MealProcessor {
         return found.isPresent() ? results.chooseProduct(request, found.get()) : unknownBarcode(request);
     }
 
+    /** Label flow on: ask for a photo. Off: failed / no_food_found (the spec says not_found; see report). */
     private MealResult unknownBarcode(MealRequest request) {
         return properties.labelPhotoEnabled()
                 ? results.needsLabelPhoto(request)
@@ -130,6 +144,7 @@ public class MealProcessor {
         return chooseProduct(request);
     }
 
+    /** True when Claude resolved the barcode product (matchType barcode) and none of those items is a guessed weight. */
     private static boolean statesBarcodeQuantity(List<Resolution> resolutions) {
         List<Resolved> barcodeItems = resolutions.stream().filter(Resolved.class::isInstance)
                 .map(Resolved.class::cast).filter(item -> "barcode".equals(item.matchType())).toList();
@@ -138,6 +153,7 @@ public class MealProcessor {
 
     // --- log_food: the user picked a product and a weight ---
 
+    /** Checks food_id and grams (0 to 5000) in code, then logs the product the user picked; no Claude. */
     private MealResult logFood(MealRequest request) {
         var user = request.user();
         BigDecimal grams = request.grams();
@@ -170,6 +186,10 @@ public class MealProcessor {
 
     // --- text and photo: Claude parses, code validates ---
 
+    /**
+     * Text or photo. A photo without text gets a fixed prompt; a photo is downloaded first, which may
+     * throw (retryable or not).
+     */
     private MealResult freeForm(MealRequest request) {
         Photo photo = request.kind() == org.calcount.messages.RequestKind.PHOTO
                 ? photos.fetch(request.client().provider(), request.photoRef()) : null;
@@ -221,6 +241,10 @@ public class MealProcessor {
     /** What one call to Claude produced: a usable-or-not meal, the foods it saw, and what is wrong with it. */
     private record Attempt(ParsedMeal meal, java.util.Map<Long, FoodCandidate> seen, List<Problem> problems) {}
 
+    /**
+     * One Claude call plus validation, with its usage reported. A schema-breaking answer becomes a
+     * structural problem instead of an exception so that the corrective call can follow.
+     */
     private Attempt ask(MealRequest request, String text, Photo photo, String correction) {
         ClaudeMealParser.Result result;
         try {
@@ -246,6 +270,10 @@ public class MealProcessor {
 
     // --- saving: shared by barcode and free-form ---
 
+    /**
+     * Writes the resolved items in one POST /entries (Idempotency-Key = request_id), then the aliases, then
+     * builds the reply. Usage was already reported per Claude call; it is not part of this step.
+     */
     private MealResult save(MealRequest request, List<Resolution> resolutions) {
         List<Resolved> saved = resolutions.stream().filter(Resolved.class::isInstance).map(Resolved.class::cast)
                 .toList();

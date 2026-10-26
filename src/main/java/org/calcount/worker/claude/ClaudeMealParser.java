@@ -21,16 +21,30 @@ import org.springframework.util.MimeType;
 
 /**
  * One call to Claude: system prompt, the user's text (and photo), the read-only tools, and a typed
- * answer. The tool loop runs inside Spring AI's ToolCallingAdvisor; validateSchema() re-asks on
- * malformed JSON. Usage is cumulative over every model call of that exchange.
+ * answer. The tool loop runs inside Spring AI's ToolCallingAdvisor; the
+ * StructuredOutputValidationAdvisor from {@link ClaudeConfig} re-asks on an answer that breaks the
+ * schema. Usage is cumulative over every model call of that exchange. Stateless: the validation
+ * of the content and the corrective call belong to the caller (MealProcessor).
  */
 @Component
 public class ClaudeMealParser {
 
-    /** A photo for Claude, as downloaded from the client. */
+    /**
+     * A photo for Claude, as downloaded from the client.
+     *
+     * @param bytes the image, at most 5 MB (Anthropic's limit)
+     * @param mimeType its image type
+     */
     public record Photo(byte[] bytes, MimeType mimeType) {}
 
-    /** The answer, the foods Claude was shown (for validation), and what the call cost. */
+    /**
+     * The answer, the foods Claude was shown (for validation), and what the call cost.
+     *
+     * @param meal the parsed answer; never null, its item list may be empty
+     * @param seenFoods every candidate any tool returned during this call, by food id
+     * @param usage tokens summed over all model calls of the exchange (tool rounds and schema re-asks)
+     * @param model the model that answered, or the configured one when the response does not name it
+     */
     public record Result(ParsedMeal meal, Map<Long, FoodCandidate> seenFoods, Usage usage, String model) {}
 
     private final ChatClient chatClient;
@@ -48,11 +62,19 @@ public class ClaudeMealParser {
     }
 
     /**
+     * Asks Claude to parse one message. The tool context (user id, language, country) is handed to the
+     * tools, never to the model; the language and country go into the system prompt.
+     *
+     * @param user who is asking; supplies language, country (may be null) and the tool context
+     * @param text the user's text, or the prompt for a photo
+     * @param photo an image to attach, or null
      * @param correction the reasons a previous answer was rejected, or null on the first call
      * @throws ClaudeUnavailableException the API could not answer: retry later
      * @throws ClaudeRejectedException the API refused the request: retrying will not help
      * @throws UnusableAnswerException the answer never fit the schema
      * @throws FoodServiceUnavailableException a tool could not reach food-service: retry later
+     * @throws FoodServiceRejectedException a tool was refused by food-service: retrying will not help
+     * @return the answer with the seen foods and cumulative usage
      */
     public Result parse(UserContext user, String text, Photo photo, String correction) {
         Map<Long, FoodCandidate> seen = new ConcurrentHashMap<>();
@@ -92,7 +114,12 @@ public class ClaudeMealParser {
         }
     }
 
-    /** Sorts whatever came out of the call into the failure kinds the listener knows how to handle. */
+    /**
+     * Sorts whatever came out of the call into the failure kinds the listener knows how to handle.
+     * Tool exceptions arrive wrapped by Spring AI (throw-exception-on-error), so the cause chain is walked.
+     * Anthropic 408, 409, 429 and 5xx and I/O errors are retryable; other statuses are not. Anything else
+     * is taken for an answer that did not parse.
+     */
     static RuntimeException classify(RuntimeException e) {
         if (e instanceof UnusableAnswerException) {
             return e;

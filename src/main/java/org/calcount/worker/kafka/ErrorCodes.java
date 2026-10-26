@@ -14,6 +14,13 @@ public final class ErrorCodes {
 
     private ErrorCodes() {}
 
+    /**
+     * @param failure whatever the listener threw, possibly wrapped (Spring Kafka wraps in
+     *        ListenerExecutionFailedException)
+     * @return LLM_UNAVAILABLE or FOOD_SERVICE_UNAVAILABLE (retryable) when such an exception is anywhere in
+     *         the cause chain; otherwise INTERNAL (not retryable) naming the root cause class. Details never
+     *         include user data or the stack, since they reach the user's result
+     */
     public static ErrorBlock from(Throwable failure) {
         Throwable cause = failure;
         for (Throwable t = failure; t != null; t = t.getCause()) {
@@ -37,6 +44,7 @@ public final class ErrorCodes {
         return new ErrorBlock(ErrorCode.INTERNAL, false, detail);
     }
 
+    /** Unwraps only the Spring Kafka wrapper, not the whole chain. */
     private static Throwable rootOf(Throwable failure) {
         Throwable root = failure;
         while (root instanceof org.springframework.kafka.listener.ListenerExecutionFailedException

@@ -32,6 +32,11 @@ class TelegramPhotoFetcher implements PhotoFetcher {
         this.token = properties.botToken();
     }
 
+    /**
+     * Two calls: {@code getFile} gives a file_path, then the file is downloaded. Telegram 5xx, timeouts
+     * and 429 are retryable; other errors, an unknown provider, a blank token and a missing, empty or
+     * oversize file are not. The type comes from the extension and defaults to JPEG.
+     */
     @Override
     public Photo fetch(String provider, String photoRef) {
         if (!"telegram".equals(provider)) {
@@ -73,6 +78,7 @@ class TelegramPhotoFetcher implements PhotoFetcher {
         }
     }
 
+    /** Guesses the image type from the file extension; JPEG when unknown. */
     private static MimeType mimeType(String path) {
         String lower = path.toLowerCase(java.util.Locale.ROOT);
         if (lower.endsWith(".png")) {

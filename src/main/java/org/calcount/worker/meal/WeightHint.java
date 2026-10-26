@@ -18,7 +18,14 @@ final class WeightHint {
 
     private WeightHint() {}
 
-    /** The weight in grams, or null when the text is not a plain weight. */
+
+    /**
+     * Accepts a number with an optional gram unit in several languages, comma or dot decimals, and
+     * stray punctuation around it; rejects other units, extra words and anything above 5000 g.
+     *
+     * @param text the part of the message next to the barcode; may be null
+     * @return grams rounded to 0.1, or null when the text is not a plain weight of 0 to 5000 g
+     */
     static BigDecimal parse(String text) {
         if (text == null) {
             return null;

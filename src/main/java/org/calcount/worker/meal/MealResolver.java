@@ -17,20 +17,33 @@ import org.calcount.worker.food.FoodCandidate;
 /** Turns a validated answer into items with their weight and nutrients computed in code. */
 final class MealResolver {
 
+    /** Outcome for one item of the answer; index is its position in the parsed meal. */
+
     sealed interface Resolution permits Resolved, Unresolved {
         int index();
     }
 
-    /** An item that can be saved. foodId is null for an Claude estimate; matchType is how a food was found. */
+    /**
+     * An item that can be saved. foodId is null for a Claude estimate; matchType is how a food was found
+     * (null for an estimate). canonicalName may be null (direct logging has none).
+     */
     record Resolved(int index, String rawText, String displayName, String canonicalName, Long foodId, FoodKind kind,
             BigDecimal grams, BigDecimal pieces, boolean assumedGrams, Nutrients nutrients, Source source,
             Verification verification, String matchType) implements Resolution {}
 
+    /** An item that is reported to the user but not saved. */
     record Unresolved(int index, String rawText, String displayName, NotFoundReason reason) implements Resolution {}
 
     private MealResolver() {}
 
-    /** @param estimateRejected indexes of items whose estimate stayed implausible after the retry */
+    /**
+     * One resolution per item, in order. An item Claude marked unresolved becomes NO_MATCH, a rejected
+     * estimate ESTIMATE_REJECTED; the rest get weight and nutrients computed here.
+     *
+     * @param seen the foods tools returned; the validator has already checked every foodId is in it
+     * @param estimateRejected indexes of items whose estimate stayed implausible after the retry
+     * @throws IllegalStateException a foodId is not in {@code seen} (validation was skipped: a bug)
+     */
     static List<Resolution> resolve(ParsedMeal meal, Map<Long, FoodCandidate> seen, Set<Integer> estimateRejected) {
         List<Resolution> out = new ArrayList<>();
         List<ParsedItem> items = meal.items();
@@ -47,6 +60,7 @@ final class MealResolver {
         return out;
     }
 
+    /** A found food: grams from pieces times serving size when pieces were given. */
     private static Resolved food(int index, ParsedItem item, Map<Long, FoodCandidate> seen) {
         FoodCandidate food = seen.get(item.foodId());
         if (food == null) {
@@ -61,6 +75,7 @@ final class MealResolver {
                 Source.fromWire(food.source()), Verification.fromWire(food.verification()), food.matchType());
     }
 
+    /** No food id: the estimate is Claude's, so no kind, verification or match type. */
     private static Resolved estimate(int index, ParsedItem item) {
         return new Resolved(index, item.rawText(), item.displayName(), item.canonicalName(), null, FoodKind.PRODUCT,
                 item.grams(), null, item.assumedGrams(), NutrientCalculator.scale(item.estimate(), item.grams()),

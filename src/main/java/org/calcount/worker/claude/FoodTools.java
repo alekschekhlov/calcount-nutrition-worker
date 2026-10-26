@@ -16,15 +16,20 @@ import org.springframework.stereotype.Component;
  * with the wrong weight, would go unnoticed. userId, language and country reach the tools through
  * ToolContext and are never sent to the model. Every candidate a tool returns is remembered in
  * "seenFoods", so the validator can check that Claude only uses ids that really came from a tool.
+ * The {@code @Tool} and {@code @ToolParam} descriptions are the model's only documentation of a tool;
+ * reword them like a prompt, not like Javadoc. A food-service failure is thrown, not returned to the
+ * model (spring.ai.tools.throw-exception-on-error), so Claude cannot invent data when the service is down.
  */
 @Component
 public class FoodTools {
 
+    // Keys of the ToolContext map built in ClaudeMealParser.parse.
     static final String USER_ID = "userId";
     static final String LANGUAGE = "language";
     static final String COUNTRY = "country";
     static final String SEEN_FOODS = "seenFoods";
 
+    /** Candidates per searchFood call; the tool description tells Claude the same number. */
     private static final int LIMIT = 5;
 
     private final FoodServiceClient food;
@@ -33,6 +38,13 @@ public class FoodTools {
         this.food = food;
     }
 
+    /**
+     * Search of the foods visible to the user, by name.
+     *
+     * @param query product name from the model
+     * @param context carries userId, language and country (country may be null)
+     * @return up to 5 candidates, best first; empty when nothing matches
+     */
     @Tool(description = """
             Searches the food reference by name. Pass the name in the user's language, nominative
             singular: "banana", "buckwheat, boiled". Returns up to 5 candidates with nutrients per 100 g,
@@ -45,6 +57,15 @@ public class FoodTools {
                 (String) ctx.get(COUNTRY), LIMIT));
     }
 
+    /**
+     * USDA generic-food search. food-service saves the hits, with {@code localName} as the user's name for
+     * them, so the next searchFood finds them.
+     *
+     * @param query English product name
+     * @param localName the name in the user's language, or null
+     * @param context carries language and country (country may be null)
+     * @return candidates; empty when nothing matches
+     */
     @Tool(description = """
             Searches the USDA reference of generic foods by their English name and saves the hits under the
             user's own name for them. Use it when searchFood found nothing that fits.""")
@@ -58,6 +79,11 @@ public class FoodTools {
                 (String) ctx.get(COUNTRY)));
     }
 
+    /**
+     * @param barcode digits, as the model read them from the message
+     * @param context carries userId, country and language
+     * @return the product, or null (the tool result Claude sees) when no source knows the barcode
+     */
     @Tool(description = "Looks up a packaged product by its barcode (8 to 14 digits). Returns the product, or null.")
     public FoodCandidate lookupBarcode(
             @ToolParam(description = "The barcode digits") String barcode, ToolContext context) {
@@ -70,6 +96,10 @@ public class FoodTools {
         return found;
     }
 
+    /**
+     * @param context carries userId
+     * @return up to 20 products the user logged recently, newest first
+     */
     @Tool(description = """
             The user's last 20 foods, newest first. Use it for phrases like "same as yesterday" or
             "my porridge".""")
@@ -77,6 +107,7 @@ public class FoodTools {
         return remember(context, food.recentFoods((Long) context.getContext().get(USER_ID), 20));
     }
 
+    /** Records the candidates in the per-request seen map and returns them unchanged. */
     @SuppressWarnings("unchecked")
     private static List<FoodCandidate> remember(ToolContext context, List<FoodCandidate> candidates) {
         Map<Long, FoodCandidate> seen = (Map<Long, FoodCandidate>) context.getContext().get(SEEN_FOODS);

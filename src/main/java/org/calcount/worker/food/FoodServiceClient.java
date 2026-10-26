@@ -17,7 +17,8 @@ import org.springframework.web.client.RestClient;
 /**
  * The only way the worker reaches the database. Every POST carries an Idempotency-Key. Failures are
  * sorted into "try again" ({@link FoodServiceUnavailableException}) and "will never work"
- * ({@link FoodServiceRejectedException}).
+ * ({@link FoodServiceRejectedException}). Timeouts: 2 s to connect, 10 s per response. Every method
+ * throws those two exceptions; they are not repeated below.
  */
 @Component
 public class FoodServiceClient {
@@ -34,6 +35,13 @@ public class FoodServiceClient {
         this.client = RestClient.builder().baseUrl(properties.baseUrl()).requestFactory(factory).build();
     }
 
+    /**
+     * {@code GET /foods/search}: foods visible to the user matched by name.
+     *
+     * @param lang user language, picks the full-text configuration
+     * @param country user's country, or null to skip local ranking
+     * @param limit maximum candidates
+     */
     public List<FoodCandidate> search(String query, long userId, String lang, String country, int limit) {
         return call(() -> client.get().uri(uri -> {
             uri.path("/foods/search").queryParam("q", "{q}").queryParam("userId", userId)
@@ -45,6 +53,13 @@ public class FoodServiceClient {
         }).retrieve().body(new ParameterizedTypeReference<List<FoodCandidate>>() {}));
     }
 
+    /**
+     * {@code GET /foods/reference-search}: USDA generic foods, saved in food-service.
+     *
+     * @param query English name
+     * @param localName the user-language name to store as an alias, or null/blank
+     * @param country user's country, or null
+     */
     public List<FoodCandidate> referenceSearch(String query, String localName, String lang, String country) {
         return call(() -> client.get().uri(uri -> {
             uri.path("/foods/reference-search").queryParam("q", "{q}").queryParam("lang", lang);
@@ -91,26 +106,47 @@ public class FoodServiceClient {
         }
     }
 
+    /** {@code GET /users/{id}/recent-foods}: the user's last foods, newest first, at most {@code limit}. */
     public List<FoodCandidate> recentFoods(long userId, int limit) {
         return call(() -> client.get().uri("/users/{id}/recent-foods?limit={limit}", userId, limit)
                 .retrieve().body(new ParameterizedTypeReference<List<FoodCandidate>>() {}));
     }
 
+    /**
+     * {@code POST /entries}.
+     *
+     * @param idempotencyKey the request_id; a repeat returns the stored response
+     */
     public EntriesResponse postEntries(String idempotencyKey, EntriesRequest request) {
         return call(() -> client.post().uri("/entries").header(KEY, idempotencyKey).body(request)
                 .retrieve().body(EntriesResponse.class));
     }
 
+    /**
+     * {@code POST /foods/aliases}.
+     *
+     * @param idempotencyKey {@code request_id:item_index}
+     */
     public void postAlias(String idempotencyKey, AliasRequest request) {
         call(() -> client.post().uri("/foods/aliases").header(KEY, idempotencyKey).body(request)
                 .retrieve().toBodilessEntity());
     }
 
+    /**
+     * {@code POST /users/{id}/usage}.
+     *
+     * @param llmCallId fresh per Claude call; used as the Idempotency-Key so an HTTP retry counts once
+     */
     public void postUsage(long userId, String llmCallId, UsageRequest request) {
         call(() -> client.post().uri("/users/{id}/usage", userId).header(KEY, llmCallId).body(request)
                 .retrieve().toBodilessEntity());
     }
 
+    /**
+     * Runs one HTTP call and sorts failures: network errors, 5xx, 408, 409 (same key still running) and 429
+     * are retryable; every other 4xx is final. The original exception stays as the cause, which
+     * barcode() and byId() use to tell a 404 from other rejections.
+     */
     private static <T> T call(Supplier<T> request) {
         try {
             return request.get();

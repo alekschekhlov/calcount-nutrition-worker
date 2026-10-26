@@ -12,15 +12,20 @@ final class NutrientCalculator {
 
     private NutrientCalculator() {}
 
+    /**
+     * @param grams the eaten weight
+     * @return each value per 100 g times grams / 100, rounded half-up to 0.1
+     */
     static Nutrients scale(BigDecimal kcal, BigDecimal protein, BigDecimal fat, BigDecimal carbs, BigDecimal grams) {
         return new Nutrients(of(kcal, grams), of(protein, grams), of(fat, grams), of(carbs, grams));
     }
 
+    /** Same as above for Claude's estimate. */
     static Nutrients scale(Per100g per100g, BigDecimal grams) {
         return scale(per100g.kcal(), per100g.protein(), per100g.fat(), per100g.carbs(), grams);
     }
 
-    /** Pieces times the serving size of one piece. */
+    /** Pieces times the serving size of one piece, rounded half-up to 0.1 g. */
     static BigDecimal gramsOf(BigDecimal pieces, BigDecimal servingG) {
         return pieces.multiply(servingG).setScale(1, RoundingMode.HALF_UP);
     }
