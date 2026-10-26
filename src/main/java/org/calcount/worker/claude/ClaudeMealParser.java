@@ -81,7 +81,10 @@ public class ClaudeMealParser {
         Map<String, Object> toolContext = new HashMap<>();
         toolContext.put(FoodTools.USER_ID, user.id());
         toolContext.put(FoodTools.LANGUAGE, user.language());
-        toolContext.put(FoodTools.COUNTRY, user.country());
+        if (user.country() != null) {
+            // A new user has no time zone and so no country; Spring AI rejects null values in the tool context.
+            toolContext.put(FoodTools.COUNTRY, user.country());
+        }
         toolContext.put(FoodTools.SEEN_FOODS, seen);
 
         String message = correction == null ? text : text + "\n\nYour previous answer was rejected:\n" + correction

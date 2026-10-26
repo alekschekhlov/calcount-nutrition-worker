@@ -250,7 +250,7 @@ public class MealProcessor {
         try {
             result = claude.parse(request.user(), text, photo, correction);
         } catch (UnusableAnswerException e) {
-            log.warn("Claude's answer did not fit the schema: {}", e.getMessage());
+            log.warn("Claude's answer did not fit the schema: {}", e.getMessage(), e);
             return new Attempt(null, java.util.Map.of(), List.of(new Problem(0, Kind.STRUCTURAL,
                     "the answer was not valid JSON for the requested schema")));
         }

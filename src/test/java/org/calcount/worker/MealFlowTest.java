@@ -93,6 +93,22 @@ class MealFlowTest extends WorkerTestBase {
     }
 
     @Test
+    void aUserWithNoCountryIsServed() {
+        Stubs.anthropicAlways(wiremock, Stubs.claudeText("""
+                {"items":[{"rawText":"coffee","displayName":"Coffee","canonicalName":"coffee",
+                  "grams":200,"assumedGrams":true,"estimate":{"kcal":29,"protein":1.5,"fat":1.5,"carbs":2.3}}]}""", 80, 30));
+        Stubs.foodEntries(wiremock, Stubs.entriesResponse("[{\"itemIndex\":0,\"entryId\":9814}]", 1, 58));
+        UUID id = UUID.randomUUID();
+        // A new user has no country until /country or a time zone gives one (language and time zone always arrive).
+        String body = Stubs.textRequest(id, "a coffee").replace("\"country\":\"ES\"", "\"country\":null");
+
+        var json = process(id, body).json();
+
+        assertThat(json.get("status").asString()).as(json.toString()).isEqualTo("saved");
+        assertThat(anthropicCalls().get(0).getBodyAsString()).contains("an unknown country");
+    }
+
+    @Test
     void anEstimateIsSavedWithoutAFoodAndMarkedAsAnEstimate() {
         Stubs.anthropicAlways(wiremock, Stubs.claudeText("""
                 {"items":[{"rawText":"café con leche","displayName":"Café con leche","canonicalName":"coffee with milk",
