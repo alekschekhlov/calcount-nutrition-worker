@@ -11,3 +11,5 @@ jobs:
     permissions:
       contents: read
       packages: write
+    secrets:
+      packages_token: ${{ secrets.PACKAGES_TOKEN }}
