@@ -1,7 +1,8 @@
 # Build on the JDK, run on the JRE as a non-root user; the jar is split into layers so a code
 # change rebuilds only the application layer.
 #
-# messages-schema is not published yet. Build against the sibling checkout with
+# messages-schema is published (GitHub Packages, version 0.1.0). To build against the sibling checkout instead,
+# for example to try an unpublished change, use
 #   docker build --build-context messages-schema=../messages-schema -t calcount-nutrition-worker:dev .
 # Without that flag the stage below is empty and Gradle resolves the published artifact from GitHub
 # Packages instead (pass a token: --secret id=github_token,env=GITHUB_TOKEN).
