@@ -8,8 +8,11 @@ jobs:
     uses: alekschekhlov/calcount-gitops/.github/workflows/service-ci.yml@main
     with:
       image: nutrition-worker
+      bump: ${{ vars.GITOPS_BUMP == 'true' }}   # off until the GitHub App and the pull secret exist
     permissions:
       contents: read
       packages: write
     secrets:
       packages_token: ${{ secrets.PACKAGES_TOKEN }}
+      gitops_app_client_id: ${{ secrets.GITOPS_APP_CLIENT_ID }}
+      gitops_app_private_key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
