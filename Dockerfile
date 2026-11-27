@@ -8,7 +8,7 @@
 # Packages instead (pass a token: --secret id=github_token,env=GITHUB_TOKEN).
 FROM scratch AS messages-schema
 
-FROM eclipse-temurin:25-jdk AS build
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25-jdk AS build
 WORKDIR /build/worker
 COPY --from=messages-schema / /build/messages-schema
 COPY gradlew settings.gradle.kts build.gradle.kts ./
